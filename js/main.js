@@ -11,12 +11,14 @@ const THEMES = [
 
 // Stockfish Skill Calibration (800 ELO -> 3200+ ELO)
 const SF_CONFIG = [
-    { skill: 0, depth: 1, time: 150 },  // Beginner (~800 ELO)
-    { skill: 4, depth: 4, time: 300 },  // Normal   (~1300 ELO)
-    { skill: 10, depth: 8, time: 600 },  // Club     (~1800 ELO)
-    { skill: 16, depth: 12, time: 1000 }, // Master   (~2400 ELO)
-    { skill: 20, depth: 18, time: 1500 }  // GM       (~3200+ ELO)
+    { skill: 0, depth: 1, time: 120, multipv: 5, pickIdx: 3 }, // Beginner: relaxed, misses quick mates
+    { skill: 3, depth: 3, time: 250, multipv: 3, pickIdx: 1 }, // Normal: casual play
+    { skill: 10, depth: 8, time: 600, multipv: 1, pickIdx: 0 }, // Club (~1800 ELO)
+    { skill: 16, depth: 12, time: 1000, multipv: 1, pickIdx: 0 }, // Master (~2400 ELO)
+    { skill: 20, depth: 18, time: 1500, multipv: 1, pickIdx: 0 }  // GM (~3200+ ELO)
 ];
+
+let pvMoves = [];
 
 const canvas = document.getElementById('chess-canvas');
 const ctx = canvas.getContext('2d');
@@ -144,9 +146,11 @@ function askStockfish(isHint) {
     if (!sfWorker) return;
     sfIsHint = isHint;
     sfTurnWhite = whiteTurn;
+    pvMoves = [];
     const cfg = isHint ? SF_CONFIG[4] : SF_CONFIG[aiLvl];
     sfWorker.postMessage('stop');
     sfWorker.postMessage(`setoption name Skill Level value ${cfg.skill}`);
+    sfWorker.postMessage(`setoption name MultiPV value ${isHint ? 1 : cfg.multipv}`);
     sfWorker.postMessage(`position fen ${boardToFEN()}`);
     sfWorker.postMessage(`go depth ${cfg.depth} movetime ${cfg.time}`);
 }
@@ -154,6 +158,12 @@ function askStockfish(isHint) {
 function handleStockfishMsg(line) {
     if (typeof line !== 'string') return;
     if (line === 'uciok') { sfReady = true; return; }
+
+    const pvMatch = line.match(/multipv (\d+).*?\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
+    if (pvMatch) {
+        const idx = parseInt(pvMatch[1], 10) - 1;
+        pvMoves[idx] = pvMatch[2];
+    }
 
     const cpMatch = line.match(/score cp (-?\d+)/);
     if (cpMatch) {
@@ -168,9 +178,18 @@ function handleStockfishMsg(line) {
 
     const bm = line.match(/^bestmove\s([a-h][1-8])([a-h][1-8])([qrbn])?/);
     if (bm) {
-        const fc = bm[1].charCodeAt(0) - 97, fr = 8 - parseInt(bm[1][1], 10);
-        const tc = bm[2].charCodeAt(0) - 97, tr = 8 - parseInt(bm[2][1], 10);
-        const promoChar = bm[3] || null;
+        const cfg = sfIsHint ? SF_CONFIG[4] : SF_CONFIG[aiLvl];
+        let chosen = bm[0].replace(/^bestmove\s/, '').split(' ')[0];
+        if (!sfIsHint && cfg.multipv > 1 && pvMoves.length > 0) {
+            const validPvs = pvMoves.filter(Boolean);
+            const pick = Math.min(cfg.pickIdx, validPvs.length - 1);
+            chosen = validPvs[pick] || chosen;
+        }
+
+        const uciMatch = chosen.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?/);
+        const fc = uciMatch[1].charCodeAt(0) - 97, fr = 8 - parseInt(uciMatch[1][1], 10);
+        const tc = uciMatch[2].charCodeAt(0) - 97, tr = 8 - parseInt(uciMatch[2][1], 10);
+        const promoChar = uciMatch[3] || null;
 
         let m = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
         if (!m && legalMoves.length) m = legalMoves[0];
