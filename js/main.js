@@ -155,7 +155,6 @@ function handleStockfishMsg(line) {
     if (typeof line !== 'string') return;
     if (line === 'uciok') { sfReady = true; return; }
 
-    // Live Grandmaster Evaluation Bar update
     const cpMatch = line.match(/score cp (-?\d+)/);
     if (cpMatch) {
         const cp = parseInt(cpMatch[1], 10);
@@ -167,14 +166,14 @@ function handleStockfishMsg(line) {
         evalCur = (sfTurnWhite ? (m > 0 ? 15 : -15) : (m > 0 ? -15 : 15));
     }
 
-    // Best Move received
     const bm = line.match(/^bestmove\s([a-h][1-8])([a-h][1-8])([qrbn])?/);
     if (bm) {
         const fc = bm[1].charCodeAt(0) - 97, fr = 8 - parseInt(bm[1][1], 10);
         const tc = bm[2].charCodeAt(0) - 97, tr = 8 - parseInt(bm[2][1], 10);
         const promoChar = bm[3] || null;
 
-        const m = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
+        let m = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
+        if (!m && legalMoves.length) m = legalMoves[0];
         if (m && promoChar) m.promo = sfTurnWhite ? promoChar.toUpperCase() : promoChar.toLowerCase();
 
         if (sfIsHint) {
