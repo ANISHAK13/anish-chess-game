@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>ANISH CHESS GAME</title>
+    <link rel="stylesheet" href="css/style.css" />
+    <link rel="manifest" href="manifest.json" />
+</head>
+
+<body>
+    <!-- Maintenance Overlay -->
+    <div id="maint-screen" class="overlay hidden">
+        <div class="maint-box">
+            <div class="king-icon">&#9812;</div>
+            <h2>System Update</h2>
+            <p id="maint-msg">Maintenance chal raha hai.</p>
+        </div>
+    </div>
+
+    <!-- Cinematic Intro Overlay -->
+    <div id="intro-screen" class="overlay">
+        <canvas id="intro-canvas"></canvas>
+        <div class="intro-content">
+            <div class="aura-ring">
+                <div class="king-icon">&#9812;</div>
+            </div>
+            <h1 id="intro-title">ANISH CHESS GAME</h1>
+            <div class="gold-line"></div>
+            <p id="intro-sub">GRANDMASTER AI ENGINE</p>
+            <button id="btn-enter" class="enter-btn">ENTER ARENA</button>
+        </div>
+    </div>
+
+    <!-- Main Game Layout (Auto-adapts: Mobile Portrait / PC Landscape) -->
+    <div class="arena">
+        <div class="board-section">
+            <div class="eval-wrap">
+                <div id="eval-fill"></div>
+                <span id="eval-text">0.0</span>
+            </div>
+            <div class="canvas-frame" id="canvas-frame">
+                <canvas id="chess-canvas"></canvas>
+                <!-- Pawn Promotion Modal -->
+                <div id="promo-modal" class="promo-modal hidden">
+                    <div class="promo-box" id="promo-choices"></div>
+                </div>
+                <!-- Game Over Banner -->
+                <div id="gameover-banner" class="gameover-banner hidden">
+                    <h2 id="gameover-text">CHECKMATE!</h2>
+                    <button onclick="resetGame()" class="btn primary">Play Again</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dashboard">
+            <div id="banner" class="banner hidden"></div>
+            <div class="dash-header">
+                <div>
+                    <h2 id="nav-title">ANISH CHESS GAME</h2>
+                    <span id="status-text" class="status">White's Turn</span>
+                </div>
+                <span id="fps-badge" class="fps-badge">120 FPS</span>
+            </div>
+
+            <!-- Black Player Card -->
+            <div id="card-b" class="player-card">
+                <div class="p-top">
+                    <span id="lbl-b" class="p-name">BLACK (Normal)</span>
+                    <span id="clk-b" class="clock">--:--</span>
+                </div>
+                <div class="p-bottom">
+                    <span id="cap-b" class="cap-tray"></span>
+                    <span id="adv-b" class="adv"></span>
+                </div>
+                <div id="ai-scan" class="ai-scan hidden"></div>
+            </div>
+
+            <!-- White Player Card -->
+            <div id="card-w" class="player-card active">
+                <div class="p-top">
+                    <span class="p-name">WHITE (YOU)</span>
+                    <span id="clk-w" class="clock">--:--</span>
+                </div>
+                <div class="p-bottom">
+                    <span id="cap-w" class="cap-tray"></span>
+                    <span id="adv-w" class="adv"></span>
+                </div>
+            </div>
+
+            <!-- Controls Grid -->
+            <div class="controls-grid">
+                <button id="btn-mode" class="btn primary">Mode: vs AI</button>
+                <button id="btn-lvl" class="btn lvl-1">Lvl: Normal</button>
+                <button id="btn-timer" class="btn">Timer: OFF</button>
+                <button id="btn-theme" class="btn">Obsidian</button>
+                <button id="btn-hint" class="btn teal">AI Hint</button>
+                <button id="btn-flip" class="btn">Flip Board</button>
+                <button id="btn-undo" class="btn warn">Undo</button>
+                <button id="btn-reset" class="btn danger">Reset</button>
+            </div>
+
+            <!-- Move History -->
+            <div class="history-card">
+                <div class="hist-title">MOVE HISTORY</div>
+                <div id="hist-list" class="hist-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/audio.js"></script>
+    <script src="js/main.js"></script>
+</body>
+
+</html>

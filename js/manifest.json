@@ -1,0 +1,9 @@
+{
+    "name": "ANISH CHESS GAME",
+    "short_name": "Anish Chess",
+    "start_url": "./index.html",
+    "display": "standalone",
+    "background_color": "#0c0f16",
+    "theme_color": "#0c0f16",
+    "orientation": "any"
+}
