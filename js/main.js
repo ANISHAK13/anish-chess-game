@@ -9,24 +9,32 @@ const THEMES = [
     { n: 'Cyber', l: '#d6dee8', d: '#5c728a', ll: '#91d0f2', ld: '#4e94c2', f: '#141a26', tr: '#44c0f0' }
 ];
 
-// Stockfish Skill Calibration (800 ELO -> 3200+ ELO)
+// Calibrated 5-Tier Stockfish Engine (Beginner 700 ELO -> GM 3200+ ELO)
 const SF_CONFIG = [
-    { skill: 0, depth: 1, time: 120, multipv: 5, pickIdx: 3 }, // Beginner: relaxed, misses quick mates
-    { skill: 3, depth: 3, time: 250, multipv: 3, pickIdx: 1 }, // Normal: casual play
-    { skill: 10, depth: 8, time: 600, multipv: 1, pickIdx: 0 }, // Club (~1800 ELO)
-    { skill: 16, depth: 12, time: 1000, multipv: 1, pickIdx: 0 }, // Master (~2400 ELO)
-    { skill: 20, depth: 18, time: 1500, multipv: 1, pickIdx: 0 }  // GM (~3200+ ELO)
+    { skill: 0, depth: 1, time: 120, multipv: 6, blunderChance: 0.45 }, // Beginner: relaxed, human-like
+    { skill: 3, depth: 3, time: 260, multipv: 3, blunderChance: 0.22 }, // Normal: balanced casual
+    { skill: 10, depth: 8, time: 600, multipv: 1, blunderChance: 0.00 }, // Club (~1800 ELO)
+    { skill: 16, depth: 12, time: 1000, multipv: 1, blunderChance: 0.00 }, // Master (~2400 ELO)
+    { skill: 20, depth: 18, time: 1500, multipv: 1, blunderChance: 0.00 }  // GM (~3200+ ELO)
 ];
-
-let pvMoves = [];
 
 const canvas = document.getElementById('chess-canvas');
 const ctx = canvas.getContext('2d');
 
+// Stockfish Engine State
 let sfWorker = null;
 let sfReady = false;
 let sfIsHint = false;
 let sfTurnWhite = false;
+let searchToken = 0;
+let activeToken = 0;
+let aiWatchdog = null;
+let pvMoves = [];
+let mateScore = null;
+
+function safeAudio(fn) {
+    try { if (typeof ChessAudio !== 'undefined' && ChessAudio[fn]) ChessAudio[fn](); } catch (e) { }
+}
 
 function initStockfish() {
     try {
@@ -39,21 +47,23 @@ function initStockfish() {
     }
 }
 
-let board = [], castle = 15, ep = null, whiteTurn = true, gameMode = 1, aiLvl = 1, timerIdx = 0, themeIdx = 0;
+// Core Game State
+let board = [], castle = 15, ep = null, whiteTurn = true, halfMove = 0, fullMove = 1;
+let gameMode = 1, aiLvl = 1, timerIdx = 0, themeIdx = 0;
 let flipped = false, gameOver = false, aiBusy = false;
 let sel = null, hover = null, dragging = false, dragPos = { x: 0, y: 0 };
-let legalMoves = [], history = [], lastMove = null, hintMove = null, pendingPromo = null;
+let legalMoves = [], history = [], posHistory = [], lastMove = null, hintMove = null, pendingPromo = null;
 let wTime = 0, bTime = 0, tileSize = 64, boardPx = 512;
 
 // 120 FPS Animation States
 let anim = null, ripple = null, sparks = [], evalCur = 0, evalDisp = 0;
 let lastFrameTime = performance.now(), fpsFrames = 0, fpsTimer = 0;
 
-// Load Remote Config (VS Code Live Control)
+// Remote Live Config (VS Code Control)
 fetch('config.json?t=' + Date.now()).then(r => r.json()).then(cfg => {
     if (cfg.maintenanceMode) {
-        document.getElementById('maint-screen').classList.remove('hidden');
-        document.getElementById('maint-msg').textContent = cfg.maintenanceMessage;
+        const ms = document.getElementById('maint-screen');
+        if (ms) { ms.classList.remove('hidden'); document.getElementById('maint-msg').textContent = cfg.maintenanceMessage || 'Under Maintenance'; }
     }
     if (cfg.appTitle) {
         document.getElementById('intro-title').textContent = cfg.appTitle;
@@ -62,7 +72,7 @@ fetch('config.json?t=' + Date.now()).then(r => r.json()).then(cfg => {
     if (cfg.appSubtitle) document.getElementById('intro-sub').textContent = cfg.appSubtitle;
     if (cfg.announcement) {
         const b = document.getElementById('banner');
-        b.textContent = cfg.announcement; b.classList.remove('hidden');
+        if (b) { b.textContent = cfg.announcement; b.classList.remove('hidden'); }
     }
     if (typeof cfg.defaultTheme === 'number') { themeIdx = cfg.defaultTheme % THEMES.length; applyThemeUI(); }
     if (typeof cfg.defaultAiLevel === 'number') { aiLvl = cfg.defaultAiLevel % 5; updateUI(); }
@@ -70,14 +80,15 @@ fetch('config.json?t=' + Date.now()).then(r => r.json()).then(cfg => {
 
 // Cinematic Intro Particles
 const introCanvas = document.getElementById('intro-canvas');
-introCanvas.style.pointerEvents = 'none';
-const ictx = introCanvas.getContext('2d');
-let introActive = true, introParts = [];
+if (introCanvas) introCanvas.style.pointerEvents = 'none';
+const ictx = introCanvas ? introCanvas.getContext('2d') : null;
+let introActive = !!introCanvas, introParts = [];
 
 function resizeIntro() {
+    if (!introCanvas) return;
     introCanvas.width = window.innerWidth;
     introCanvas.height = window.innerHeight;
-    introParts = Array.from({ length: 50 }, () => ({
+    introParts = Array.from({ length: 55 }, () => ({
         x: Math.random() * introCanvas.width,
         y: Math.random() * introCanvas.height,
         vy: -(25 + Math.random() * 55),
@@ -90,20 +101,29 @@ function enterArena() {
     if (!introActive) return;
     introActive = false;
     const el = document.getElementById('intro-screen');
-    el.classList.add('fade-out');
-    setTimeout(() => el.classList.add('hidden'), 600);
+    if (el) {
+        el.classList.add('fade-out');
+        setTimeout(() => el.classList.add('hidden'), 600);
+    }
 }
 
-document.getElementById('btn-enter').addEventListener('click', enterArena);
+const enterBtn = document.getElementById('btn-enter');
+if (enterBtn) enterBtn.addEventListener('click', enterArena);
+
 window.addEventListener('keydown', e => {
-    if (introActive && (e.code === 'Space' || e.code === 'Enter')) enterArena();
+    if (introActive && (e.code === 'Space' || e.code === 'Enter')) { enterArena(); return; }
+    if (introActive || pendingPromo) return;
+    if (e.key === 'z' || e.key === 'Z') document.getElementById('btn-undo').click();
+    else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-flip').click();
+    else if (e.key === 'h' || e.key === 'H') document.getElementById('btn-hint').click();
+    else if (e.key === 'r' || e.key === 'R') resetGame();
 });
 
 // High-DPI Responsive Board Sizing
 function resizeBoard() {
     const isMobile = window.innerWidth <= 860;
-    const maxW = isMobile ? window.innerWidth - 68 : Math.min(window.innerWidth - 410, window.innerHeight - 60);
-    boardPx = Math.max(280, Math.min(620, Math.floor(maxW / 8) * 8));
+    const maxW = isMobile ? window.innerWidth - 64 : Math.min(window.innerWidth - 410, window.innerHeight - 60);
+    boardPx = Math.max(280, Math.min(640, Math.floor(maxW / 8) * 8));
     tileSize = boardPx / 8;
     const dpr = window.devicePixelRatio || 1;
     canvas.style.width = boardPx + 'px';
@@ -118,16 +138,13 @@ const isW = p => p >= 'A' && p <= 'Z';
 const isB = p => p >= 'a' && p <= 'z';
 const inB = (r, c) => r >= 0 && r < 8 && c >= 0 && c < 8;
 
-function boardToFEN() {
+function getPosKey() {
     let fen = '';
     for (let r = 0; r < 8; r++) {
         let empty = 0;
         for (let c = 0; c < 8; c++) {
             if (board[r][c] === '.') empty++;
-            else {
-                if (empty) { fen += empty; empty = 0; }
-                fen += board[r][c];
-            }
+            else { if (empty) { fen += empty; empty = 0; } fen += board[r][c]; }
         }
         if (empty) fen += empty;
         if (r < 7) fen += '/';
@@ -137,27 +154,77 @@ function boardToFEN() {
     if (castle & 2) cStr += 'Q';
     if (castle & 4) cStr += 'k';
     if (castle & 8) cStr += 'q';
-    if (!cStr) cStr = '-';
     const epStr = ep ? (String.fromCharCode(97 + ep.c) + (8 - ep.r)) : '-';
-    return `${fen} ${whiteTurn ? 'w' : 'b'} ${cStr} ${epStr} 0 1`;
+    return `${fen} ${whiteTurn ? 'w' : 'b'} ${cStr || '-'} ${epStr}`;
+}
+
+function boardToFEN() {
+    return `${getPosKey()} ${halfMove} ${fullMove}`;
+}
+
+function isInsufficientMaterial() {
+    const pieces = [];
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+        const p = board[r][c];
+        if (p !== '.' && p.toUpperCase() !== 'K') pieces.push({ p: p.toUpperCase(), color: (r + c) % 2 });
+    }
+    if (pieces.length === 0) return true;
+    if (pieces.length === 1 && (pieces[0].p === 'B' || pieces[0].p === 'N')) return true;
+    if (pieces.length === 2 && pieces[0].p === 'B' && pieces[1].p === 'B' && pieces[0].color === pieces[1].color) return true;
+    return false;
+}
+
+function isThreefoldRepetition() {
+    const cur = getPosKey();
+    let count = 0;
+    for (const k of posHistory) if (k === cur) count++;
+    return count >= 3;
+}
+
+function pickFallbackMove(moves) {
+    let best = moves[0], bestSc = -999;
+    for (const m of moves) {
+        let sc = Math.random() * 2.5;
+        const t = board[m.tr][m.tc];
+        if (t !== '.') sc += VAL[t.toUpperCase()] * 10 - VAL[board[m.fr][m.fc].toUpperCase()];
+        if (m.tr >= 2 && m.tr <= 5 && m.tc >= 2 && m.tc <= 5) sc += 1.2;
+        if (sc > bestSc) { bestSc = sc; best = m; }
+    }
+    return best;
 }
 
 function askStockfish(isHint) {
     if (!sfWorker) return;
+    clearTimeout(aiWatchdog);
     sfIsHint = isHint;
     sfTurnWhite = whiteTurn;
+    activeToken = ++searchToken;
     pvMoves = [];
     const cfg = isHint ? SF_CONFIG[4] : SF_CONFIG[aiLvl];
+
     sfWorker.postMessage('stop');
     sfWorker.postMessage(`setoption name Skill Level value ${cfg.skill}`);
     sfWorker.postMessage(`setoption name MultiPV value ${isHint ? 1 : cfg.multipv}`);
     sfWorker.postMessage(`position fen ${boardToFEN()}`);
     sfWorker.postMessage(`go depth ${cfg.depth} movetime ${cfg.time}`);
+
+    // Crash/Hang Watchdog: AI can never freeze
+    if (!isHint) {
+        const tok = activeToken;
+        aiWatchdog = setTimeout(() => {
+            if (tok !== activeToken || !aiBusy || gameOver) return;
+            sfWorker.postMessage('stop');
+            aiBusy = false;
+            document.getElementById('ai-scan').classList.add('hidden');
+            if (!whiteTurn && gameMode === 1 && legalMoves.length) executeMove(pickFallbackMove(legalMoves), true);
+        }, cfg.time + 2200);
+    }
 }
 
 function handleStockfishMsg(line) {
     if (typeof line !== 'string') return;
     if (line === 'uciok') { sfReady = true; return; }
+    if (activeToken !== searchToken) return;
 
     const pvMatch = line.match(/multipv (\d+).*?\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
     if (pvMatch) {
@@ -165,35 +232,52 @@ function handleStockfishMsg(line) {
         pvMoves[idx] = pvMatch[2];
     }
 
-    const cpMatch = line.match(/score cp (-?\d+)/);
-    if (cpMatch) {
-        const cp = parseInt(cpMatch[1], 10);
-        evalCur = (sfTurnWhite ? cp : -cp) / 100;
-    }
     const mateMatch = line.match(/score mate (-?\d+)/);
     if (mateMatch) {
         const m = parseInt(mateMatch[1], 10);
+        mateScore = Math.abs(m);
         evalCur = (sfTurnWhite ? (m > 0 ? 15 : -15) : (m > 0 ? -15 : 15));
+    } else {
+        const cpMatch = line.match(/score cp (-?\d+)/);
+        if (cpMatch) {
+            mateScore = null;
+            const cp = parseInt(cpMatch[1], 10);
+            evalCur = (sfTurnWhite ? cp : -cp) / 100;
+        }
     }
 
     const bm = line.match(/^bestmove\s([a-h][1-8])([a-h][1-8])([qrbn])?/);
     if (bm) {
+        clearTimeout(aiWatchdog);
         const cfg = sfIsHint ? SF_CONFIG[4] : SF_CONFIG[aiLvl];
         let chosen = bm[0].replace(/^bestmove\s/, '').split(' ')[0];
-        if (!sfIsHint && cfg.multipv > 1 && pvMoves.length > 0) {
+
+        // Human-like move selection for Beginner & Normal
+        if (!sfIsHint && cfg.multipv > 1 && pvMoves.length > 1) {
             const validPvs = pvMoves.filter(Boolean);
-            const pick = Math.min(cfg.pickIdx, validPvs.length - 1);
-            chosen = validPvs[pick] || chosen;
+            if (validPvs.length > 1) {
+                const useSofter = Math.random() < cfg.blunderChance || aiLvl === 0;
+                if (useSofter) {
+                    const minIdx = aiLvl === 0 ? Math.min(2, validPvs.length - 1) : 1;
+                    const pick = minIdx + Math.floor(Math.random() * (validPvs.length - minIdx));
+                    chosen = validPvs[pick] || chosen;
+                }
+            }
         }
 
         const uciMatch = chosen.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?/);
-        const fc = uciMatch[1].charCodeAt(0) - 97, fr = 8 - parseInt(uciMatch[1][1], 10);
-        const tc = uciMatch[2].charCodeAt(0) - 97, tr = 8 - parseInt(uciMatch[2][1], 10);
-        const promoChar = uciMatch[3] || null;
-
-        let m = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
-        if (!m && legalMoves.length) m = legalMoves[0];
-        if (m && promoChar) m.promo = sfTurnWhite ? promoChar.toUpperCase() : promoChar.toLowerCase();
+        let m = null;
+        if (uciMatch) {
+            const fc = uciMatch[1].charCodeAt(0) - 97, fr = 8 - parseInt(uciMatch[1][1], 10);
+            const tc = uciMatch[2].charCodeAt(0) - 97, tr = 8 - parseInt(uciMatch[2][1], 10);
+            const promoChar = uciMatch[3] || null;
+            const found = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
+            if (found) {
+                m = { ...found };
+                if (promoChar) m.promo = sfTurnWhite ? promoChar.toUpperCase() : promoChar.toLowerCase();
+            }
+        }
+        if (!m && legalMoves.length) m = { ...pickFallbackMove(legalMoves) };
 
         if (sfIsHint) {
             if (m) hintMove = m;
@@ -236,7 +320,7 @@ function inCheck(w) {
 }
 
 function makeM(m) {
-    m.prevCastle = castle; m.prevEp = ep;
+    m.prevCastle = castle; m.prevEp = ep; m.prevHalf = halfMove; m.prevFull = fullMove;
     m.moved = board[m.fr][m.fc];
     m.cap = m.ep ? board[m.fr][m.tc] : board[m.tr][m.tc];
     board[m.tr][m.tc] = m.promo || m.moved;
@@ -250,10 +334,12 @@ function makeM(m) {
     if ((m.fr === 7 && m.fc === 0) || (m.tr === 7 && m.tc === 0)) castle &= ~2;
     if ((m.fr === 0 && m.fc === 7) || (m.tr === 0 && m.tc === 7)) castle &= ~4;
     if ((m.fr === 0 && m.fc === 0) || (m.tr === 0 && m.tc === 0)) castle &= ~8;
+    halfMove = (m.moved.toUpperCase() === 'P' || m.cap !== '.') ? 0 : halfMove + 1;
+    if (isB(m.moved)) fullMove++;
 }
 
 function unmakeM(m) {
-    castle = m.prevCastle; ep = m.prevEp;
+    castle = m.prevCastle; ep = m.prevEp; halfMove = m.prevHalf; fullMove = m.prevFull;
     board[m.fr][m.fc] = m.moved;
     if (m.ep) { board[m.tr][m.tc] = '.'; board[m.fr][m.tc] = m.cap; }
     else board[m.tr][m.tc] = m.cap;
@@ -318,6 +404,20 @@ function genLegal(w) {
     return res;
 }
 
+function buildSAN(m, isChk, isMate) {
+    if (m.castle === 1) return 'O-O' + (isMate ? '#' : isChk ? '+' : '');
+    if (m.castle === 2) return 'O-O-O' + (isMate ? '#' : isChk ? '+' : '');
+    const p = m.moved.toUpperCase();
+    const fFile = String.fromCharCode(97 + m.fc);
+    const tSq = String.fromCharCode(97 + m.tc) + (8 - m.tr);
+    const isCap = m.cap !== '.' || m.ep;
+    let s = p === 'P' ? (isCap ? fFile + 'x' : '') + tSq : p + (isCap ? 'x' : '') + tSq;
+    if (m.promo) s += '=' + m.promo.toUpperCase();
+    if (isMate) s += '#';
+    else if (isChk) s += '+';
+    return s;
+}
+
 function calcMaterial() {
     let s = 0;
     for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
@@ -336,28 +436,44 @@ function spawnSparks(r, c) {
     }
 }
 
+function triggerGameOver(txt) {
+    gameOver = true;
+    safeAudio('gameOver');
+    setStatus(txt);
+    document.getElementById('gameover-text').textContent = txt;
+    document.getElementById('gameover-banner').classList.remove('hidden');
+}
+
 function executeMove(m, glide = true) {
     const isCap = board[m.tr][m.tc] !== '.' || m.ep;
     makeM(m);
-    history.push(m); lastMove = m; hintMove = null;
+    whiteTurn = !whiteTurn;
+    posHistory.push(getPosKey());
+    sel = null; dragging = false; hintMove = null;
+    legalMoves = genLegal(whiteTurn);
+
+    const chk = inCheck(whiteTurn);
+    const mate = !legalMoves.length && chk;
+    m.san = buildSAN(m, chk, mate);
+    history.push(m); lastMove = m;
+
     if (glide) anim = { m, t: 0 }; else anim = null;
     ripple = { r: m.tr, c: m.tc, t: 0 };
     if (isCap) spawnSparks(m.tr, m.tc);
-
-    whiteTurn = !whiteTurn; sel = null; dragging = false;
-    legalMoves = genLegal(whiteTurn);
-    if (!sfWorker) evalCur = calcMaterial();
+    if (!sfWorker) { mateScore = null; evalCur = calcMaterial(); }
 
     if (!legalMoves.length) {
-        gameOver = true; ChessAudio.gameOver();
-        const txt = inCheck(whiteTurn) ? `CHECKMATE! ${whiteTurn ? 'Black' : 'White'} Wins!` : 'STALEMATE! Draw.';
-        setStatus(txt);
-        document.getElementById('gameover-text').textContent = txt;
-        document.getElementById('gameover-banner').classList.remove('hidden');
-    } else if (inCheck(whiteTurn)) {
-        ChessAudio.check(); setStatus(`${whiteTurn ? 'White' : 'Black'} is in CHECK!`);
+        triggerGameOver(chk ? `CHECKMATE! ${whiteTurn ? 'Black' : 'White'} Wins!` : 'STALEMATE! Draw.');
+    } else if (isInsufficientMaterial()) {
+        triggerGameOver('DRAW! Insufficient Material.');
+    } else if (isThreefoldRepetition()) {
+        triggerGameOver('DRAW! Threefold Repetition.');
+    } else if (halfMove >= 100) {
+        triggerGameOver('DRAW! 50-Move Rule.');
+    } else if (chk) {
+        safeAudio('check'); setStatus(`${whiteTurn ? 'White' : 'Black'} is in CHECK!`);
     } else {
-        isCap ? ChessAudio.capture() : ChessAudio.move();
+        isCap ? safeAudio('capture') : safeAudio('move');
         setStatus(`${whiteTurn ? 'White' : 'Black'}'s Turn`);
     }
 
@@ -372,13 +488,13 @@ function executeMove(m, glide = true) {
             setTimeout(() => {
                 aiBusy = false;
                 document.getElementById('ai-scan').classList.add('hidden');
-                if (!gameOver && legalMoves.length) executeMove(legalMoves[Math.floor(Math.random() * legalMoves.length)], true);
-            }, 250);
+                if (!gameOver && legalMoves.length) executeMove({ ...pickFallbackMove(legalMoves) }, true);
+            }, 260);
         }
     }
 }
 
-// Pointer Events (Unified Mouse + Touch Drag & Click)
+// Unified Mouse + Touch Pointer Controls
 function getSqFromEvent(e) {
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
@@ -388,8 +504,9 @@ function getSqFromEvent(e) {
 }
 
 function tryPlay(fr, fc, tr, tc, glide) {
-    const m = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
-    if (!m) return false;
+    const found = legalMoves.find(x => x.fr === fr && x.fc === fc && x.tr === tr && x.tc === tc);
+    if (!found) return false;
+    const m = { ...found };
     if (m.promo) {
         pendingPromo = m;
         const box = document.getElementById('promo-choices'); box.innerHTML = '';
@@ -438,13 +555,13 @@ canvas.addEventListener('pointerup', e => {
 
 // ================= 120 FPS RENDER LOOP =================
 function drawPiece(p, x, y, lift = 0) {
-    ctx.font = `${Math.floor(tileSize * 0.74)}px "Segoe UI Symbol", serif`;
+    ctx.font = `${Math.floor(tileSize * 0.74)}px "Segoe UI Symbol", "Apple Color Emoji", serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(0,0,0,0.45)';
     ctx.fillText(UNI[p], x + 2 + lift * 0.3, y + 4 + lift * 0.5);
     ctx.fillStyle = isW(p) ? '#fffdf5' : '#14171f';
     ctx.strokeStyle = isW(p) ? '#3a3530' : '#7b8499';
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.25;
     ctx.strokeText(UNI[p], x, y - lift);
     ctx.fillText(UNI[p], x, y - lift);
 }
@@ -455,11 +572,12 @@ function loop(now) {
 
     fpsFrames++; fpsTimer += dt;
     if (fpsTimer >= 0.5) {
-        document.getElementById('fps-badge').textContent = Math.round(fpsFrames / fpsTimer) + ' FPS';
+        const fb = document.getElementById('fps-badge');
+        if (fb) fb.textContent = Math.round(fpsFrames / fpsTimer) + ' FPS';
         fpsFrames = 0; fpsTimer = 0;
     }
 
-    if (introActive) {
+    if (introActive && ictx) {
         ictx.clearRect(0, 0, introCanvas.width, introCanvas.height);
         ictx.fillStyle = 'rgba(245, 200, 66, 0.7)';
         for (const p of introParts) {
@@ -469,14 +587,17 @@ function loop(now) {
         }
     }
 
+    // Smooth Grandmaster Evaluation Bar
     if (Math.abs(evalCur - evalDisp) > 0.01) {
         evalDisp += (evalCur - evalDisp) * Math.min(1, dt * 8);
         const pct = Math.max(5, Math.min(95, 50 + evalDisp * 5));
         document.getElementById('eval-fill').style.height = pct + '%';
-        document.getElementById('eval-text').textContent = Math.abs(evalDisp).toFixed(1);
+        document.getElementById('eval-text').textContent = mateScore !== null ? `M${mateScore}` : Math.abs(evalDisp).toFixed(1);
     }
 
     const th = THEMES[themeIdx];
+    const coordFont = `600 ${Math.max(9, Math.floor(tileSize * 0.16))}px system-ui, sans-serif`;
+
     for (let dr = 0; dr < 8; dr++) {
         for (let dc = 0; dc < 8; dc++) {
             const r = flipped ? 7 - dr : dr, c = flipped ? 7 - dc : dc;
@@ -486,12 +607,24 @@ function loop(now) {
             if (hintMove && ((r === hintMove.fr && c === hintMove.fc) || (r === hintMove.tr && c === hintMove.tc))) col = '#45c3eb';
             if (sel && sel.r === r && sel.c === c) col = '#bace30';
             if ((board[r][c] === 'K' && inCheck(true)) || (board[r][c] === 'k' && inCheck(false))) {
-                const pulse = Math.floor(20 * Math.sin(now * 0.01));
-                col = `rgb(${220 + pulse}, 48, 52)`;
+                const pulse = Math.floor(22 * Math.sin(now * 0.01));
+                col = `rgb(${220 + pulse}, 44, 48)`;
             }
             const x = dc * tileSize, y = dr * tileSize;
             ctx.fillStyle = col;
             ctx.fillRect(x, y, tileSize, tileSize);
+
+            // Pro Board Coordinates (Rank 1-8 & File a-h)
+            if (dc === 0) {
+                ctx.font = coordFont; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+                ctx.fillStyle = isL ? th.d : th.l;
+                ctx.fillText(String(8 - r), x + 3, y + 3);
+            }
+            if (dr === 7) {
+                ctx.font = coordFont; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+                ctx.fillStyle = isL ? th.d : th.l;
+                ctx.fillText(String.fromCharCode(97 + c), x + tileSize - 3, y + tileSize - 2);
+            }
 
             if (hover && hover.r === r && hover.c === c && !gameOver) {
                 ctx.strokeStyle = 'rgba(245,200,66,0.85)'; ctx.lineWidth = 2;
@@ -523,7 +656,7 @@ function loop(now) {
             if (board[m.tr][m.tc] === '.' && !m.ep) {
                 ctx.fillStyle = 'rgba(0,0,0,0.32)'; ctx.arc(cx, cy, tileSize * 0.14, 0, Math.PI * 2); ctx.fill();
             } else {
-                ctx.strokeStyle = 'rgba(245,200,66,0.9)'; ctx.lineWidth = 3.5;
+                ctx.strokeStyle = 'rgba(245,200,66,0.92)'; ctx.lineWidth = 3.5;
                 ctx.arc(cx, cy, tileSize * 0.42, 0, Math.PI * 2); ctx.stroke();
             }
         }
@@ -556,7 +689,7 @@ function loop(now) {
     requestAnimationFrame(loop);
 }
 
-// UI Helpers & Button Handlers
+// UI Helpers & Controls
 function setStatus(s) { document.getElementById('status-text').textContent = s; }
 const fmt = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 
@@ -588,22 +721,30 @@ function updateUI() {
     document.getElementById('adv-b').textContent = adv < 0 ? `+${-adv}` : '';
 
     const hl = document.getElementById('hist-list');
-    hl.innerHTML = history.map((m, i) => `<div>${i + 1}. ${String.fromCharCode(97 + m.fc)}${8 - m.fr}-${String.fromCharCode(97 + m.tc)}${8 - m.tr}${m.cap !== '.' ? 'x' : ''}</div>`).join('');
+    hl.innerHTML = history.map((m, i) => `<div>${i + 1}. ${m.san || (String.fromCharCode(97 + m.fc) + (8 - m.fr) + '-' + String.fromCharCode(97 + m.tc) + (8 - m.tr))}</div>`).join('');
     hl.scrollTop = hl.scrollHeight;
 }
 
 function resetGame() {
+    clearTimeout(aiWatchdog);
+    searchToken++;
     if (sfWorker) sfWorker.postMessage('stop');
     board = ["rnbqkbnr", "pppppppp", "........", "........", "........", "........", "PPPPPPPP", "RNBQKBNR"].map(r => r.split(''));
-    castle = 15; ep = null; whiteTurn = true; gameOver = false; aiBusy = false;
-    sel = null; dragging = false; history = []; lastMove = null; hintMove = null; anim = null;
+    castle = 15; ep = null; whiteTurn = true; halfMove = 0; fullMove = 1;
+    gameOver = false; aiBusy = false; mateScore = null;
+    sel = null; dragging = false; history = []; posHistory = [getPosKey()];
+    lastMove = null; hintMove = null; anim = null; pendingPromo = null;
     wTime = bTime = TIMERS[timerIdx]; evalCur = evalDisp = 0;
+    document.getElementById('eval-fill').style.height = '50%';
+    document.getElementById('eval-text').textContent = '0.0';
     document.getElementById('gameover-banner').classList.add('hidden');
+    document.getElementById('promo-modal').classList.add('hidden');
     document.getElementById('ai-scan').classList.add('hidden');
     legalMoves = genLegal(true);
     setStatus("White's Turn");
     applyThemeUI(); updateUI();
 }
+window.resetGame = resetGame;
 
 document.getElementById('btn-mode').onclick = () => { gameMode = gameMode === 1 ? 2 : 1; resetGame(); };
 document.getElementById('btn-lvl').onclick = () => { aiLvl = (aiLvl + 1) % 5; updateUI(); };
@@ -614,22 +755,31 @@ document.getElementById('btn-reset').onclick = resetGame;
 document.getElementById('btn-hint').onclick = () => {
     if (gameOver || aiBusy || !legalMoves.length) return;
     if (sfWorker) askStockfish(true);
+    else hintMove = pickFallbackMove(legalMoves);
 };
 document.getElementById('btn-undo').onclick = () => {
     if (!history.length || aiBusy) return;
+    clearTimeout(aiWatchdog);
+    searchToken++;
     const steps = (gameMode === 1 && whiteTurn && history.length >= 2) ? 2 : 1;
-    for (let i = 0; i < steps && history.length; i++) { unmakeM(history.pop()); whiteTurn = !whiteTurn; }
+    for (let i = 0; i < steps && history.length; i++) {
+        unmakeM(history.pop());
+        posHistory.pop();
+        whiteTurn = !whiteTurn;
+    }
     lastMove = history.length ? history[history.length - 1] : null;
-    gameOver = false; sel = null; hintMove = null;
+    gameOver = false; sel = null; hintMove = null; mateScore = null;
     document.getElementById('gameover-banner').classList.add('hidden');
-    legalMoves = genLegal(whiteTurn); evalCur = calcMaterial();
-    setStatus(`${whiteTurn ? 'White' : 'Black'}'s Turn`); updateUI();
+    legalMoves = genLegal(whiteTurn);
+    evalCur = calcMaterial();
+    setStatus(`${whiteTurn ? 'White' : 'Black'}'s Turn`);
+    updateUI();
 };
 
 setInterval(() => {
     if (timerIdx > 0 && !gameOver && history.length > 0 && !pendingPromo) {
-        if (whiteTurn) { if (--wTime <= 0) { gameOver = true; ChessAudio.gameOver(); setStatus('TIME OUT! Black Wins!'); } }
-        else { if (--bTime <= 0) { gameOver = true; ChessAudio.gameOver(); setStatus('TIME OUT! White Wins!'); } }
+        if (whiteTurn) { if (--wTime <= 0) triggerGameOver('TIME OUT! Black Wins!'); }
+        else { if (--bTime <= 0) triggerGameOver('TIME OUT! White Wins!'); }
         updateUI();
     }
 }, 1000);
